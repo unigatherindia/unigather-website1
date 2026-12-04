@@ -4,7 +4,6 @@ import { Inter } from 'next/font/google';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider } from '@/contexts/AuthContext';
 import LogoReveal from '@/components/LogoReveal';
-import RecoveryRedirect from '@/components/RecoveryRedirect';
 
 const inter = Inter({ subsets: ['latin'] });
 
@@ -89,7 +88,6 @@ export default function RootLayout({
       </head>
       <body className={`${inter.className} bg-dark-900 text-white antialiased`}>
         <LogoReveal />
-        <RecoveryRedirect />
         <AuthProvider>
           {children}
           <Toaster
