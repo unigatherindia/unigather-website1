@@ -236,7 +236,11 @@ async function handlePaymentCaptured(input: {
       );
 
       if (orderQuery.empty) {
-        throw new Error('Matching order was not found for captured payment');
+        // Razorpay sends every merchant-account event to this endpoint,
+        // including orders created by the Unigather mobile app (which are not
+        // stored in this website's Firestore). Those are not ours to process:
+        // acknowledge them so Razorpay stops retrying, instead of failing.
+        return { kind: 'unknown_order' as const };
       }
 
       orderSnapshot = orderQuery.docs[0];
@@ -267,6 +271,7 @@ async function handlePaymentCaptured(input: {
       });
 
       return {
+        kind: 'processed' as const,
         internalOrderId: orderData.internalOrderId,
         internalPaymentId,
         amount: paymentData.amount ?? orderData.amount,
@@ -307,12 +312,29 @@ async function handlePaymentCaptured(input: {
     });
 
     return {
+      kind: 'processed' as const,
       internalOrderId: orderData.internalOrderId,
       internalPaymentId,
       amount,
       currency,
     };
   });
+
+  if (paymentProcessing.kind === 'unknown_order') {
+    await writePaymentLog({
+      level: 'warn',
+      message: 'captured payment ignored: no matching website order',
+      eventType: input.eventType,
+      razorpayEventId: input.razorpayEventId,
+    });
+
+    return {
+      ignored: true as const,
+      ignoreReason: 'unknown_order' as const,
+      razorpayOrderId,
+      razorpayPaymentId,
+    };
+  }
 
   const confirmation = await confirmBookingAfterPayment({
     requestId: input.requestId,
@@ -337,6 +359,7 @@ async function handlePaymentCaptured(input: {
   });
 
   return {
+    ignored: false as const,
     internalOrderId: paymentProcessing.internalOrderId,
     internalPaymentId: paymentProcessing.internalPaymentId,
     bookingId: confirmation.bookingId,
@@ -470,18 +493,34 @@ export async function POST(request: NextRequest) {
     await markWebhookProcessed(
       webhookEvent.webhookEventDocId,
       confirmationResult
-        ? {
-            internalOrderId: confirmationResult.internalOrderId,
-            internalPaymentId: confirmationResult.internalPaymentId,
-            bookingId: confirmationResult.bookingId,
-            eventBookingDocId: confirmationResult.eventBookingDocId,
-            alreadyConfirmed: confirmationResult.alreadyConfirmed,
-            emailSent: confirmationResult.emailSent,
-            emailStatus: confirmationResult.emailStatus,
-            emailWarning: confirmationResult.emailWarning,
-          }
+        ? confirmationResult.ignored
+          ? {
+              ignored: true,
+              ignoreReason: confirmationResult.ignoreReason,
+              razorpayOrderId: confirmationResult.razorpayOrderId,
+              razorpayPaymentId: confirmationResult.razorpayPaymentId,
+            }
+          : {
+              internalOrderId: confirmationResult.internalOrderId,
+              internalPaymentId: confirmationResult.internalPaymentId,
+              bookingId: confirmationResult.bookingId,
+              eventBookingDocId: confirmationResult.eventBookingDocId,
+              alreadyConfirmed: confirmationResult.alreadyConfirmed,
+              emailSent: confirmationResult.emailSent,
+              emailStatus: confirmationResult.emailStatus,
+              emailWarning: confirmationResult.emailWarning,
+            }
         : undefined
     );
+
+    if (confirmationResult?.ignored) {
+      return NextResponse.json({
+        success: true,
+        message: 'Webhook event ignored',
+        ignored: true,
+        reason: confirmationResult.ignoreReason,
+      });
+    }
 
     return NextResponse.json({
       success: true,
